@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/*
+ * https://www.beagleboard.org/boards/pocketbeagle-2
+ *
+ * Copyright (C) 2025 Texas Instruments Incorporated - https://www.ti.com/
+ * Copyright (C) 2025 Robert Nelson, BeagleBoard.org Foundation
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "k3-am625.dtsi"
+
+/ {
+	compatible = "beagle,am6254-bbw2", "ti,am625";
+	model = "BeagleBone Black Wireless 2";
+
+	aliases {
+		ethernet0 = &cpsw_port1;
+		gpio0 = &main_gpio0;
+		gpio1 = &main_gpio1;
+		gpio2 = &mcu_gpio0;
+		i2c0 = &main_i2c0;
+		i2c1 = &mcu_i2c0;
+		mmc0 = &sdhci0;
+		mmc1 = &sdhci1;
+		mmc2 = &sdhci2;
+		serial2 = &main_uart0;
+		usb0 = &usb0;
+		usb1 = &usb1;
+	};
+
+	chosen {
+		stdout-path = "serial2:115200n8";
+	};
+
+	memory@80000000 {
+		/* 512MB RAM */
+		reg = <0x00000000 0x80000000 0x00000000 0x20000000>;
+		device_type = "memory";
+		bootph-pre-ram;
+	};
+
+	reserved_memory: reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* global cma region */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x00 0x8000000>;
+			linux,cma-default;
+		};
+
+		secure_tfa_ddr: tfa@9e780000 {
+			reg = <0x00 0x9e780000 0x00 0x80000>;
+			alignment = <0x1000>;
+			no-map;
+		};
+
+		secure_ddr: optee@9e800000 {
+			reg = <0x00 0x9e800000 0x00 0x01800000>;
+			alignment = <0x1000>;
+			no-map;
+		};
+
+		wkup_r5fss0_core0_dma_memory_region: memory@9da00000 {
+			compatible = "shared-dma-pool";
+			reg = <0x00 0x9da00000 0x00 0x100000>;
+			no-map;
+		};
+
+		wkup_r5fss0_core0_memory_region: memory@9db00000 {
+			compatible = "shared-dma-pool";
+			reg = <0x00 0x9db00000 0x00 0xc00000>;
+			no-map;
+		};
+	};
+
+	sdio_pwrseq: sdio-pwrseq {
+		/* CC3301 模组 WL_EN（球 U23=GPIO0_37，经 SN74AVC4T245 电平转换到模组 WL_RST） */
+		compatible = "mmc-pwrseq-simple";
+		bootph-all;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_en_pins_default>;
+		post-power-on-delay-ms = <500>;
+		power-off-delay-us = <200>;
+		reset-gpios = <&main_gpio0 37 GPIO_ACTIVE_LOW>;
+	};
+
+	vsys_5v0: regulator-1 {
+		compatible = "regulator-fixed";
+		regulator-name = "vsys_5v0";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+		regulator-boot-on;
+		bootph-all;
+	};
+
+	vdd_3v3: regulator-2 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vsys_5v0>;
+		regulator-always-on;
+		regulator-boot-on;
+		bootph-all;
+	};
+
+	vdd_3v3_sd: regulator-4 {
+		/* SD 卡电源开关 TPS22918（SD_PWR_EN，球 F23=GPIO0_11） */
+		bootph-all;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vdd_3v3_sd_pins_default>;
+
+		/* 不使用 regulator-always-on：让 MMC 核心在初始化时真正做一次
+		 * off->on 上电，并等待 SD 卡电源稳定。部分卡如果一直保持上电
+		 * 或上电过快，CMD8/ACMD41(HCS) 会失败，被误判成 32MB 的 SDSC 卡。
+		 */
+		startup-delay-us = <200000>;
+		off-on-delay-us = <200000>;
+
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_3v3_sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		enable-active-high;
+		vin-supply = <&vdd_3v3>;
+		gpio = <&main_gpio0 11 GPIO_ACTIVE_HIGH>;
+	};
+
+	vdd_sd_dv: regulator-5 {
+		/* SD IO 电压切换（SD_VOLT_SEL，球 C17=GPIO1_49） */
+		bootph-all;
+		compatible = "regulator-gpio";
+		regulator-name = "sd_hs200_switch";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vdd_sd_dv_pins_default>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-boot-on;
+		vin-supply = <&ldo1_reg>;
+		gpios = <&main_gpio1 49 GPIO_ACTIVE_HIGH>;
+		states = <1800000 0x0>,
+			 <3300000 0x1>;
+	};
+
+	leds {
+		bootph-all;
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&led_pins_default>;
+
+		/* 与 BeaglePlay 同 GPIO 分配（原理图 E25/G24/F25/F24）。
+		 * 实物为高有效（GPIO 高=亮），默认全灭。 */
+		led-0 {
+			bootph-all;
+			gpios = <&main_gpio0 3 GPIO_ACTIVE_HIGH>;
+			function = LED_FUNCTION_HEARTBEAT;
+			default-state = "off";
+		};
+
+		led-1 {
+			bootph-all;
+			gpios = <&main_gpio0 4 GPIO_ACTIVE_HIGH>;
+			function = LED_FUNCTION_DISK_ACTIVITY;
+			default-state = "off";
+		};
+
+		led-2 {
+			bootph-all;
+			gpios = <&main_gpio0 5 GPIO_ACTIVE_HIGH>;
+			function = LED_FUNCTION_CPU;
+			default-state = "off";
+		};
+
+		led-3 {
+			bootph-all;
+			gpios = <&main_gpio0 6 GPIO_ACTIVE_HIGH>;
+			function = LED_FUNCTION_LAN;
+			default-state = "off";
+		};
+	};
+
+	hdmi0: connector-hdmi {
+		compatible = "hdmi-connector";
+		label = "hdmi";
+		type = "a";
+		port {
+			hdmi_connector_in: endpoint {
+				remote-endpoint = <&it6263_out>;
+			};
+		};
+	};
+
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "BBW2 HDMI";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&hdmi_dailink_master>;
+		simple-audio-card,frame-master = <&hdmi_dailink_master>;
+
+		hdmi_dailink_master: simple-audio-card,cpu {
+			sound-dai = <&mcasp0>;
+			system-clock-direction-out;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&it6263>;
+		};
+	};
+};
+
+&main_pmx0 {
+	gpio0_pins_default: gpio0-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0000, PIN_OUTPUT, 7) /* (H24) ADC_MCU_RST.GPIO0_0 */
+			AM62X_IOPAD(0x0008, PIN_INPUT,  7) /* (J24) PHY_RGMII_INT.GPIO0_2 */
+			AM62X_IOPAD(0x00a4, PIN_INPUT,  7) /* (M22) BLE_IRQ.GPIO0_40 */
+		>;
+	};
+
+	wlan_en_pins_default: wlan-en-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			/* 上电下拉确保 WL_EN=低（模组 hold 在复位），
+			 * bootph-all 让 SPL 阶段就应用此配置 */
+			AM62X_IOPAD(0x0098, PIN_OUTPUT_PULLDOWN, 7) /* (U23) WL_EN.GPIO0_37 */
+		>;
+	};
+
+	wlan_irq_pins_default: wlan-irq-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0094, PIN_INPUT, 7) /* (N20) WL_IRQ.GPIO0_36 */
+		>;
+	};
+
+	hdmi_rstn_pins_default: hdmi-rstn-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0004, PIN_OUTPUT, 7) /* (G25) HDMI_RSTN.GPIO0_1 */
+		>;
+	};
+
+	led_pins_default: led-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x000c, PIN_OUTPUT, 7) /* (E25) LED_USR0.GPIO0_3 */
+			AM62X_IOPAD(0x0010, PIN_OUTPUT, 7) /* (G24) LED_USR1.GPIO0_4 */
+			AM62X_IOPAD(0x0014, PIN_OUTPUT, 7) /* (F25) LED_USR2.GPIO0_5 */
+			AM62X_IOPAD(0x0018, PIN_OUTPUT, 7) /* (F24) LED_USR3.GPIO0_6 */
+		>;
+	};
+
+	vdd_sd_dv_pins_default: vdd-sd-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0244, PIN_OUTPUT, 7) /* (C17) SD_VOLT_SEL.GPIO1_49 */
+		>;
+	};
+
+	vdd_3v3_sd_pins_default: vdd-3v3-sd-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x002c, PIN_OUTPUT, 7) /* (F23) SD_PWR_EN.GPIO0_11 */
+		>;
+	};
+
+	main_i2c0_pins_default: main-i2c0-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x01e0, PIN_INPUT_PULLUP, 0) /* (B16) I2C0_SCL */
+			AM62X_IOPAD(0x01e4, PIN_INPUT_PULLUP, 0) /* (A16) I2C0_SDA */
+		>;
+	};
+
+	mdio0_pins_default: mdio0-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0160, PIN_OUTPUT, 0) /* (AD24) MDIO0_MDC */
+			AM62X_IOPAD(0x015c, PIN_INPUT,  0) /* (AB22) MDIO0_MDIO */
+			AM62X_IOPAD(0x0030, PIN_OUTPUT, 7) /* (G21) PHY_RGMII_RST.GPIO0_12 */
+		>;
+	};
+
+	rgmii1_pins_default: rgmii1-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x014c, PIN_INPUT,  0) /* (AB17) RGMII1_RD0 */
+			AM62X_IOPAD(0x0150, PIN_INPUT,  0) /* (AC17) RGMII1_RD1 */
+			AM62X_IOPAD(0x0154, PIN_INPUT,  0) /* (AB16) RGMII1_RD2 */
+			AM62X_IOPAD(0x0158, PIN_INPUT,  0) /* (AA15) RGMII1_RD3 */
+			AM62X_IOPAD(0x0148, PIN_INPUT,  0) /* (AD17) RGMII1_RXC */
+			AM62X_IOPAD(0x0144, PIN_INPUT,  0) /* (AE17) RGMII1_RX_CTL */
+			AM62X_IOPAD(0x0134, PIN_OUTPUT, 0) /* (AE20) RGMII1_TD0 */
+			AM62X_IOPAD(0x0138, PIN_OUTPUT, 0) /* (AD20) RGMII1_TD1 */
+			AM62X_IOPAD(0x013c, PIN_OUTPUT, 0) /* (AE18) RGMII1_TD2 */
+			AM62X_IOPAD(0x0140, PIN_OUTPUT, 0) /* (AD18) RGMII1_TD3 */
+			AM62X_IOPAD(0x0130, PIN_OUTPUT, 0) /* (AE19) RGMII1_TXC */
+			AM62X_IOPAD(0x012c, PIN_OUTPUT, 0) /* (AD19) RGMII1_TX_CTL */
+		>;
+	};
+
+	emmc_pins_default: emmc-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0220, PIN_INPUT,  0) /* (Y3)  MMC0_CMD */
+			AM62X_IOPAD(0x0218, PIN_OUTPUT, 0) /* (AB1) MMC0_CLK */
+			AM62X_IOPAD(0x0214, PIN_INPUT,  0) /* (AA2) MMC0_DAT0 */
+			AM62X_IOPAD(0x0210, PIN_INPUT,  0) /* (AA1) MMC0_DAT1 */
+			AM62X_IOPAD(0x020c, PIN_INPUT,  0) /* (AA3) MMC0_DAT2 */
+			AM62X_IOPAD(0x0208, PIN_INPUT,  0) /* (Y4)  MMC0_DAT3 */
+			AM62X_IOPAD(0x0204, PIN_INPUT,  0) /* (AB2) MMC0_DAT4 */
+			AM62X_IOPAD(0x0200, PIN_INPUT,  0) /* (AC1) MMC0_DAT5 */
+			AM62X_IOPAD(0x01fc, PIN_INPUT,  0) /* (AD2) MMC0_DAT6 */
+			AM62X_IOPAD(0x01f8, PIN_INPUT,  0) /* (AC2) MMC0_DAT7 */
+			/* 注意：(L24) GPMC0_OEn_REn/EMMC_RSTN 绝不能配置！
+			 * 该 pad 经 R28/R245 上拉接 SN74LVC1G08 AND 门输入，
+			 * 与 RESETSTATZ 共同决定 eMMC RST_N 是否随 SoC 复位传播。
+			 * 一旦配成 PIN_OUTPUT（GPIO DAT 复位默认 0），AND 门被钳死，
+			 * eMMC 永远不会被硬件复位，热复位后 ROM 无法重新枚举 → 掉 DFU。
+			 * 参考 PB2 官方 DTS：不占用该 pad，保持复位默认输入。
+			 */
+		>;
+	};
+
+	sd_pins_default: sd-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x023c, PIN_INPUT,  0) /* (A21) MMC1_CMD */
+			AM62X_IOPAD(0x0234, PIN_OUTPUT, 0) /* (B22) MMC1_CLK */
+			AM62X_IOPAD(0x0230, PIN_INPUT,  0) /* (A22) MMC1_DAT0 */
+			AM62X_IOPAD(0x022c, PIN_INPUT,  0) /* (B21) MMC1_DAT1 */
+			AM62X_IOPAD(0x0228, PIN_INPUT,  0) /* (C21) MMC1_DAT2 */
+			AM62X_IOPAD(0x0224, PIN_INPUT,  0) /* (D22) MMC1_DAT3 */
+			AM62X_IOPAD(0x0240, PIN_INPUT,  0) /* (D17) MMC1_SDCD */
+		>;
+	};
+
+	mmc2_pins_default: mmc2-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0120, PIN_INPUT,  0) /* (C24) MMC2_CMD */
+			AM62X_IOPAD(0x0118, PIN_OUTPUT, 0) /* (D25) MMC2_CLK */
+			AM62X_IOPAD(0x0114, PIN_INPUT,  0) /* (B24) MMC2_DAT0 */
+			AM62X_IOPAD(0x0110, PIN_INPUT,  0) /* (C25) MMC2_DAT1 */
+			AM62X_IOPAD(0x010c, PIN_INPUT,  0) /* (E23) MMC2_DAT2 */
+			AM62X_IOPAD(0x0108, PIN_INPUT,  0) /* (D24) MMC2_DAT3 */
+		>;
+	};
+
+	mcasp0_hdmi_pins_default: mcasp0-hdmi-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x01a4, PIN_OUTPUT, 0) /* (B20) MCASP0_ACLKX */
+			AM62X_IOPAD(0x01a8, PIN_OUTPUT, 0) /* (D20) MCASP0_AFSX */
+			AM62X_IOPAD(0x01a0, PIN_OUTPUT, 0) /* (E18) MCASP0_AXR0 */
+			AM62X_IOPAD(0x019c, PIN_OUTPUT, 0) /* (B18) MCASP0_AXR1 */
+		>;
+	};
+
+	main_uart0_pins_default: main-uart0-default-pins {
+		bootph-all;
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x01c8, PIN_INPUT,  0) /* (D14) UART0_RXD */
+			AM62X_IOPAD(0x01cc, PIN_OUTPUT, 0) /* (E14) UART0_TXD */
+		>;
+	};
+
+	usb1_pins_default: usb1-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x0258, PIN_INPUT, 0) /* (F18) USB1_DRVVBUS */
+		>;
+	};
+
+	pmic_irq_pins_default: pmic-irq-default-pins {
+		pinctrl-single,pins = <
+			AM62X_IOPAD(0x01f4, PIN_INPUT_PULLUP, 0) /* (D16) EXTINTn */
+		>;
+	};
+};
+
+&mcu_pmx0 {
+	mcu_i2c0_pins_default: mcu-i2c0-default-pins {
+		pinctrl-single,pins = <
+			AM62X_MCU_IOPAD(0x0044, PIN_INPUT_PULLUP, 0) /* (A8)  MCU_I2C0_SCL */
+			AM62X_MCU_IOPAD(0x0048, PIN_INPUT_PULLUP, 0) /* (D10) MCU_I2C0_SDA */
+		>;
+	};
+
+	mcu_uart0_pins_default: mcu-uart0-default-pins {
+		pinctrl-single,pins = <
+			AM62X_MCU_IOPAD(0x0014, PIN_INPUT,  0) /* (B5) MCU_UART0_RXD */
+			AM62X_MCU_IOPAD(0x0018, PIN_OUTPUT, 0) /* (A5) MCU_UART0_TXD */
+			/* CTS/RTS 偏移 0x1c/0x20 按 AM62x TRM 排布，待硬件确认 */
+			AM62X_MCU_IOPAD(0x001c, PIN_INPUT,  0) /* (A6) MCU_UART0_CTSn */
+			AM62X_MCU_IOPAD(0x0020, PIN_OUTPUT, 0) /* (B6) MCU_UART0_RTSn */
+		>;
+	};
+
+	wkup_i2c0_pins_default: wkup-i2c0-default-pins {
+		pinctrl-single,pins = <
+			AM62X_MCU_IOPAD(0x004c, PIN_INPUT_PULLUP, 0) /* (B9) WKUP_I2C0_SCL */
+			AM62X_MCU_IOPAD(0x0050, PIN_INPUT_PULLUP, 0) /* (A9) WKUP_I2C0_SDA */
+		>;
+	};
+
+	wlan_32k_clk: wlan-32k-clk-default-pins {
+		pinctrl-single,pins = <
+			AM62X_MCU_IOPAD(0x0084, PIN_OUTPUT, 0) /* (A12) WKUP_CLKOUT0 */
+		>;
+	};
+};
+
+/* BBW2 的 PMIC 在 WKUP_I2C0 上（与 BeaglePlay 的 main_i2c0 不同，原理图页 06） */
+&wkup_i2c0 {
+	bootph-all;
+	pinctrl-names = "default";
+	pinctrl-0 = <&wkup_i2c0_pins_default>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	tps65219: pmic@30 {
+		compatible = "ti,tps65219";
+		reg = <0x30>;
+
+		/* 对齐内核树：bypass 轨 + 固定约束注册时要读输入 supply（根因 4），
+		 * 缺 ldo1-supply 曾致 U-Boot 内置 dtb 兜底启动时 -EINVAL 拖垮 PMIC */
+		buck1-supply = <&vsys_5v0>;
+		buck2-supply = <&vsys_5v0>;
+		buck3-supply = <&vsys_5v0>;
+		ldo1-supply = <&vdd_3v3>;
+		ldo2-supply = <&buck2_reg>;
+		ldo3-supply = <&vdd_3v3>;
+		ldo4-supply = <&vdd_3v3>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&pmic_irq_pins_default>;
+		interrupt-parent = <&gic500>;
+		interrupts = <GIC_SPI 224 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		bootph-all;
+		system-power-controller;
+		ti,power-button;
+
+		regulators {
+			buck1_reg: buck1 {
+				regulator-name = "VDD_CORE";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <850000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck2_reg: buck2 {
+				regulator-name = "VDD_1V8";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			buck3_reg: buck3 {
+				regulator-name = "VDD_1V2";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo1_reg: ldo1 {
+				/* VDD_SD，经 SD_VOLT_SEL GPIO 切 bypass */
+				regulator-name = "VDD_SD_3V3";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-allow-bypass;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo2_reg: ldo2 {
+				regulator-name = "VDDA_0V85";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <850000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo3_reg: ldo3 {
+				regulator-name = "VDDA_1V8";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo4_reg: ldo4 {
+				regulator-name = "VDD_2V5";
+				regulator-min-microvolt = <2500000>;
+				regulator-max-microvolt = <2500000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+/* IT6263 OLDI→HDMI 桥，main_i2c0 @0x4c（PCADR 下拉 GND） */
+&main_i2c0 {
+	bootph-all;
+	pinctrl-names = "default";
+	pinctrl-0 = <&main_i2c0_pins_default>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	it6263: hdmi-bridge@4c {
+		compatible = "ite,it6263";
+		reg = <0x4c>;
+		data-mapping = "jeida-24";
+		pinctrl-names = "default";
+		pinctrl-0 = <&hdmi_rstn_pins_default>;
+		reset-gpios = <&main_gpio0 1 GPIO_ACTIVE_LOW>;
+		ivdd-supply = <&buck2_reg>;		/* CORE_VDD_1V8 */
+		ovdd-supply = <&vdd_3v3>;		/* OVDD_3V3 */
+		txavcc18-supply = <&buck2_reg>;		/* HDMI_TXAVDD_1V8 */
+		txavcc33-supply = <&vdd_3v3>;		/* HDMI_TXAVCC_3V3 */
+		pvcc1-supply = <&buck2_reg>;		/* PVCC_1V8 */
+		pvcc2-supply = <&buck2_reg>;
+		avcc-supply = <&vdd_3v3>;		/* AVCC_3V3 */
+		anvdd-supply = <&buck2_reg>;		/* HDMI_ANVDD_1V8 */
+		apvdd-supply = <&buck2_reg>;		/* HDMI_APVDD_1V8 */
+		#sound-dai-cells = <0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				it6263_lvds_in: endpoint {
+					remote-endpoint = <&oldi0_out>;
+				};
+			};
+
+			port@2 {
+				reg = <2>;
+				it6263_out: endpoint {
+					remote-endpoint = <&hdmi_connector_in>;
+				};
+			};
+		};
+	};
+};
+
+/* PCA9535：P8/P9 排针模拟开关阵列选路（A0 上拉 A1/A2 下拉 → 0x21） */
+&mcu_i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mcu_i2c0_pins_default>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	pca9535: gpio@21 {
+		compatible = "nxp,pca9535";
+		reg = <0x21>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "EXP_SW_SEL1", "EXP_SW_SEL2", "EXP_SW_SEL3",
+			"EXP_SW_SEL4", "EXP_SW_SEL5", "EXP_SW_SEL6", "EXP_SW_SEL7",
+			"EXP_SW_SEL8", "EXP_SW_SEL9", "EXP_SW_SEL10", "EXP_SW_SEL11",
+			"EXP_SW_SEL12", "EXP_SW_SEL13";
+
+		/* MCASP0→IT6263 音频路由选通（SEL13）：U25/TMUX1574 四通道
+		 * D=SoC MCASP0、SA=HDMI 侧、SB=排针（符号引脚名 pstchip 实测）。
+		 * SEL=0 选 SA 侧为 TI TMUX 家族惯例——预测值，待台架通断复测：
+		 * gpioset 12=0 后量 R306(B20/D1 网络)↔R33 靠 U25 侧(S1A/HDMI
+		 * 网络)，导通即成立；不导通则翻 output-high。
+		 * sound 声卡物理连通依赖此 hog；GPIO overlay 只占 line0~11 不冲突。 */
+		mcasp0-hdmi-route {
+			gpio-hog;
+			gpios = <12 GPIO_ACTIVE_HIGH>;
+			output-low;
+		};
+	};
+};
+
+/* CC3301 蓝牙（MCU_UART0，经 TXS0104 电平转换） */
+&mcu_uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mcu_uart0_pins_default>;
+	status = "okay";
+};
+
+/*
+ * MSPM0L1105 ADC 协处理器：接 MCU_SPI0（A7/C9/D9/E8）+ MCU_I2C0，
+ * 复位 = H24(GPIO0_0)。MCU_SPI0 各脚 pad 偏移需查 AM62x 数据手册确认
+ * （现有树内注释存在封装冲突，不臆测），MSPM0 侧固件就绪后再使能。
+ */
+//&mcu_spi0 { ... };
+
+&usbss0 {
+	bootph-all;
+	ti,vbus-divider;
+	status = "okay";
+};
+
+&usb0 {
+	bootph-all;
+	dr_mode = "peripheral";
+};
+
+&usbss1 {
+	ti,vbus-divider;
+	status = "okay";
+};
+
+&usb1 {
+	dr_mode = "host";
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb1_pins_default>;
+};
+
+&cpsw3g {
+	pinctrl-names = "default";
+	pinctrl-0 = <&rgmii1_pins_default>;
+	assigned-clocks = <&k3_clks 157 70>;
+	assigned-clock-parents = <&k3_clks 157 72>;
+};
+
+&cpsw_port1 {
+	phy-mode = "rgmii-rxid";
+	phy-handle = <&cpsw3g_phy0>;
+};
+
+/* BBW2 只有一路网口（DP83867 在 port1），port2 不存在必须关掉 */
+&cpsw_port2 {
+	status = "disabled";
+};
+
+&cpsw3g_mdio {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins_default>;
+
+	cpsw3g_phy0: ethernet-phy@0 {
+		/* DP83867IR，MDIO 地址由 strap 电阻决定，待上电用 mdio scan 确认 */
+		reg = <0>;
+		reset-gpios = <&main_gpio0 12 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <50000>;
+	};
+};
+
+&sdhci0 {
+	/* 16GB eMMC，8bit。HS200 已恢复（对齐内核 675e21a7b）：
+	 * EMMC_RSTN pad 不再被驱动后，RST_n 随 SoC 复位正常传播，
+	 * 热复位后 eMMC 干净重来，无 tuned 残留，禁用保险带撤除。
+	 * 注意：SD 启动产品的主路径不摸 eMMC，此配置仅影响 U-Boot
+	 * 主动访问 eMMC 的场景（回落启动/UMS/flasher）。 */
+	bootph-all;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&emmc_pins_default>;
+	status = "okay";
+};
+
+&sdhci1 {
+	/* microSD */
+	bootph-all;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sd_pins_default>;
+	/* BBW2 v1.0 SD 信号完整性余量有限：50MHz high-speed 下
+	 * 会出现 CRC/DATA_END 错误，先固定 25MHz legacy 测试。
+	 * 等硬件验证后再决定是否恢复 high-speed。
+	 */
+	max-frequency = <25000000>;
+
+	vmmc-supply = <&vdd_3v3_sd>;
+	/* BBW2 的 SD IO 电压由 SD_VOLT_SEL(GPIO1_49) 选择，
+	 * 必须由 vdd_sd_dv 驱动到 3.3V；同时 no-1-8-v 禁止
+	 * U-Boot 切到 1.8V，避免卡被留在 UHS 状态。
+	 */
+	vqmmc-supply = <&vdd_sd_dv>;
+	no-1-8-v;
+	disable-wp;
+	cd-gpios = <&main_gpio1 48 GPIO_ACTIVE_LOW>;
+	cd-debounce-delay-ms = <100>;
+	ti,fails-without-test-cd;
+	status = "okay";
+};
+
+&sdhci2 {
+	/* CC3301 WiFi SDIO */
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc2_pins_default>, <&wlan_32k_clk>;
+	non-removable;
+	ti,fails-without-test-cd;
+	cap-power-off-card;
+	keep-power-in-suspend;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	assigned-clocks = <&k3_clks 157 158>;
+	assigned-clock-parents = <&k3_clks 157 160>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	cc33xx: cc33xx@2 {
+		compatible = "ti,cc33xx";
+		reg = <2>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_irq_pins_default>;
+		interrupt-parent = <&main_gpio0>;
+		interrupts = <36 IRQ_TYPE_EDGE_FALLING>;
+	};
+};
+
+&main_uart0 {
+	/* 调试串口 J7（经 SN74LVC2G241 缓冲），球 D14/E14 */
+	bootph-all;
+	pinctrl-names = "default";
+	pinctrl-0 = <&main_uart0_pins_default>;
+	status = "okay";
+};
+
+&main_uart1 {
+	/* Main UART1 is used by TIFS firmware */
+	status = "reserved";
+};
+
+/* OLDI0 单链路 → IT6263（BBW2 无 DPI/VOUT0 排线，不需要 VOUT0 pinctrl） */
+&dss {
+	status = "okay";
+};
+
+&oldi0 {
+	status = "okay";
+};
+
+&oldi0_port0 {
+	oldi0_in: endpoint {
+		remote-endpoint = <&dpi0_out>;
+	};
+};
+
+&oldi0_port1 {
+	oldi0_out: endpoint {
+		remote-endpoint = <&it6263_lvds_in>;
+	};
+};
+
+&dss_ports {
+	/* VP1: Output to OLDI */
+	port@0 {
+		reg = <0>;
+		dpi0_out: endpoint {
+			remote-endpoint = <&oldi0_in>;
+		};
+	};
+};
+
+/* HDMI 音频：MCASP0 → IT6263 I2S */
+&mcasp0 {
+	status = "okay";
+	#sound-dai-cells = <0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&mcasp0_hdmi_pins_default>;
+	op-mode = <0>;          /* MCASP_IIS_MODE */
+	tdm-slots = <2>;
+	serial-dir = <  /* 0: INACTIVE, 1: TX, 2: RX */
+	       1 1 0 0
+	       0 0 0 0
+	       0 0 0 0
+	       0 0 0 0
+	>;
+};
+
+#include "k3-am62-ti-ipc-firmware.dtsi"
